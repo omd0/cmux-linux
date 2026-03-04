@@ -1,0 +1,99 @@
+name: Linux RPM
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.61.0). Defaults to tag or project version.'
+        required: false
+
+jobs:
+  build-rpm:
+    name: Build RPM (x86_64)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y \
+            git \
+            rpm-build \
+            rpmdevtools \
+            binutils \
+            curl \
+            tar \
+            gzip
+
+      - name: Install Swift
+        run: |
+          SWIFT_VERSION="5.10.1"
+          SWIFT_PLATFORM="fedora39"
+          SWIFT_TARBALL="swift-${SWIFT_VERSION}-RELEASE-${SWIFT_PLATFORM}.tar.gz"
+          SWIFT_URL="https://download.swift.org/swift-${SWIFT_VERSION}-release/${SWIFT_PLATFORM}/swift-${SWIFT_VERSION}-RELEASE/${SWIFT_TARBALL}"
+          curl -fsSL "$SWIFT_URL" -o /tmp/swift.tar.gz
+          tar -xzf /tmp/swift.tar.gz -C /opt
+          SWIFT_DIR=$(ls -d /opt/swift-*/usr/bin | head -1 | sed 's|/usr/bin||')
+          echo "${SWIFT_DIR}/usr/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION=$(grep MARKETING_VERSION GhosttyTabs.xcodeproj/project.pbxproj \
+              | head -1 | sed 's/.*= \(.*\);/\1/' | tr -d '[:space:]')
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build CLI binary
+        run: swift build -c release --product cmux
+
+      - name: Create source tarball
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          TARBALL_NAME="cmux-${VERSION}"
+          mkdir -p "/tmp/${TARBALL_NAME}"
+          cp .build/release/cmux "/tmp/${TARBALL_NAME}/"
+          cp LICENSE "/tmp/${TARBALL_NAME}/" 2>/dev/null || true
+          mkdir -p ~/rpmbuild/SOURCES
+          tar -czf ~/rpmbuild/SOURCES/${TARBALL_NAME}.tar.gz -C /tmp "${TARBALL_NAME}"
+
+      - name: Build RPM
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p ~/rpmbuild/SPECS
+          sed "s/^Version:.*/Version:        ${VERSION}/" packaging/cmux.spec \
+            > ~/rpmbuild/SPECS/cmux.spec
+          rpmbuild -bb ~/rpmbuild/SPECS/cmux.spec \
+            --define "_topdir $HOME/rpmbuild" \
+            --define "debug_package %{nil}"
+
+      - name: List built RPMs
+        run: find ~/rpmbuild/RPMS -name "*.rpm" | sort
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmux-rpm-${{ steps.version.outputs.version }}
+          path: ~/rpmbuild/RPMS/**/*.rpm
+          if-no-files-found: error
+
+      - name: Attach RPM to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          RPM_FILE=$(find ~/rpmbuild/RPMS -name "cmux-*.rpm" | head -1)
+          gh release upload "$TAG" "$RPM_FILE" --clobber

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(Sentry)
 import Sentry
 #endif
@@ -347,7 +351,7 @@ private final class ClaudeHookSessionStore {
         if fd < 0 {
             throw CLIError(message: "Failed to open Claude hook state lock: \(lockPath)")
         }
-        defer { Darwin.close(fd) }
+        defer { close(fd) }
 
         if flock(fd, LOCK_EX) != 0 {
             throw CLIError(message: "Failed to lock Claude hook state: \(lockPath)")
@@ -498,11 +502,11 @@ final class SocketClient {
 
         let result = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                Darwin.connect(socketFD, sockaddrPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                connect(socketFD, sockaddrPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         if result != 0 {
-            Darwin.close(socketFD)
+            close(socketFD)
             socketFD = -1
             throw CLIError(message: "Failed to connect to socket at \(path)")
         }
@@ -510,7 +514,7 @@ final class SocketClient {
 
     func close() {
         if socketFD >= 0 {
-            Darwin.close(socketFD)
+            close(socketFD)
             socketFD = -1
         }
     }
@@ -519,7 +523,7 @@ final class SocketClient {
         guard socketFD >= 0 else { throw CLIError(message: "Not connected") }
         let payload = command + "\n"
         try payload.withCString { ptr in
-            let sent = Darwin.write(socketFD, ptr, strlen(ptr))
+            let sent = write(socketFD, ptr, strlen(ptr))
             if sent < 0 {
                 throw CLIError(message: "Failed to write to socket")
             }
@@ -546,7 +550,7 @@ final class SocketClient {
             }
 
             var buffer = [UInt8](repeating: 0, count: 8192)
-            let count = Darwin.read(socketFD, &buffer, buffer.count)
+            let count = read(socketFD, &buffer, buffer.count)
             if count <= 0 {
                 break
             }
